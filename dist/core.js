@@ -15,6 +15,13 @@ globalThis.Trails = (() => {
   async function get(store,id) { return (await all(store)).find(x=>x.id===id); }
   async function write(store,items) { const d=await db(); return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');for(const x of items)t.objectStore(store).put(x);t.oncomplete=res;t.onabort=()=>rej(t.error);t.onerror=()=>{};}); }
   async function remove(store,id) { const d=await db();return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');t.objectStore(store).delete(id);t.oncomplete=res;t.onabort=()=>rej(t.error);}); }
+  async function restoreLocalTrails(trails){
+    const d=await db();return new Promise((res,rej)=>{
+      const t=d.transaction('trails','readwrite'),s=t.objectStore('trails');
+      s.clear();for(const x of trails)s.put(x);
+      t.oncomplete=()=>res(true);t.onabort=()=>rej(t.error||Error('Recovery did not complete.'));t.onerror=()=>{};
+    });
+  }
   function validate(x) {
     if(!x || typeof x!=='object') throw Error('Invalid trail.');
     const str=(v,max)=>typeof v==='string'?v.trim().slice(0,max):'';
@@ -106,5 +113,5 @@ globalThis.Trails = (() => {
     }
     return {count,removed,errors,message:`${count} trail${count===1?'':'s'} received · ${removed} deliveries cleared${errors.length?' · '+errors.length+' need retry':''}.`};
   }
-  return {db,all,get,write,remove,validate,keys,ingest,decryptDelivery,backup,restore,pairInbox,syncInbox,b64,un64};
+  return {db,all,get,write,remove,validate,restoreLocalTrails,keys,ingest,decryptDelivery,backup,restore,pairInbox,syncInbox,b64,un64};
 })();

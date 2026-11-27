@@ -32,6 +32,18 @@ if('serviceWorker'in navigator)navigator.serviceWorker.addEventListener('control
 });
 
 const map=new TrailMap($('map'),t=>{$('mapDetail').replaceChildren(card(t));});
+const autoBackup=window.AutoBackup.create({
+ id:'hiking-trails',name:'Hiking Trails',
+ read:async()=>({trails:await Trails.all('trails')}),
+ validate:raw=>{
+  if(!raw||!Array.isArray(raw.trails)||raw.trails.length>50000||raw.trails.some(t=>!t?.id))throw Error('Invalid Hiking Trails recovery copy.');
+  const records=raw.trails.map(Trails.validate);
+  if(new Set(records.map(t=>t.id)).size!==records.length)throw Error('Duplicate trail IDs in recovery copy.');
+  return {trails:records};
+ },
+ apply:async raw=>{await Trails.restoreLocalTrails(raw.trails);await reload();return true;}
+});
+$('autoBackupBtn').onclick=()=>autoBackup.open();
 function status(s){$('status').textContent=s;}
 function settingsStatus(s){$('settingsStatus').textContent=s;}
 // Capture and remove the fragment before any asynchronous work. Fragments are
@@ -64,7 +76,7 @@ function render(){const list=filtered();$('total').textContent=trails.length;$('
   }else{map.active=true;map.setTrails(list);$('mapDetail').replaceChildren();const missing=list.filter(t=>t.lat===null).length;$('mapNote').textContent=`${list.length-missing} pinned trail${list.length-missing===1?'':'s'}${missing?' · '+missing+' need coordinates (Edit notes)':''}`;}
   if(view!=='map')map.active=false;
 }
-async function reload(){trails=await Trails.all('trails');const selected=$('cityFilter').value,cities=[...new Set(trails.map(t=>t.city))].sort();$('cityFilter').innerHTML='<option value="">All cities</option>';$('cities').replaceChildren();for(const c of cities){const o=document.createElement('option');o.value=c;o.textContent=c;$('cityFilter').append(o);const d=document.createElement('option');d.value=c;$('cities').append(d);}if(cities.includes(selected))$('cityFilter').value=selected;render();}
+async function reload(){trails=await Trails.all('trails');autoBackup.capture({trails:structuredClone(trails)});const selected=$('cityFilter').value,cities=[...new Set(trails.map(t=>t.city))].sort();$('cityFilter').innerHTML='<option value="">All cities</option>';$('cities').replaceChildren();for(const c of cities){const o=document.createElement('option');o.value=c;o.textContent=c;$('cityFilter').append(o);const d=document.createElement('option');d.value=c;$('cities').append(d);}if(cities.includes(selected))$('cityFilter').value=selected;render();}
 function edit(t){$('trailForm').reset();$('trailId').value=t?.id||'';$('editorTitle').textContent=t?'Edit trail':'Add a trail';$('deleteBtn').hidden=!t;$('formError').textContent='';$('geocodeResults').replaceChildren();for(const [field,key] of [['trailName','name'],['trailCity','city'],['rating','rating'],['trailStatus','status'],['difficulty','difficulty'],['description','description'],['distance','distance'],['address','address'],['lat','lat'],['lon','lon']])if(t)$(field).value=t[key]??'';$('trailStatus').value=t?.status||'visited';updateRating();$('editor').showModal();}
 function updateRating(){const wanted=$('trailStatus').value==='want-to-go';$('rating').required=!wanted;$('ratingLabel').textContent=wanted?'Your rating (optional; not visited)':'Your rating';}
 $('trailStatus').onchange=updateRating;

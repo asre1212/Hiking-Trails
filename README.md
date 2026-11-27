@@ -59,3 +59,9 @@ Use the Status selector to save a future hike as **Want to go**, without a ratin
 ## Automatic shell updates
 
 Version 4 checks for updates on opening, returning online/visible, and every 30 minutes while open. Settings → Check for app updates provides a manual check and version. New workers activate after all open forms close, then reload once. Offline failures leave cached code and IndexedDB intact. Routine same-origin upgrades never require export/import. An origin/domain change is different: browser security isolates the local journal; use encrypted backup/restore once if the hosting origin changes. The GitHub inbox delivers encrypted records, not executable app updates.
+
+## Auto Backup
+
+Open **Auto Backup** in settings or notebook tools and turn it on. It keeps up to two distinct saved versions of saved trails only; GitHub tokens, delivery keys and inbox receipts are excluded. The existing encrypted backup still supports transferring the delivery identity. Restore only after reviewing the confirmation. Existing manual backup options are unchanged.
+
+On-device recovery copies can disappear if you clear app storage. Choose a writable folder where the browser allows it. On iPhone, use **Save a copy** and choose **Save to Files**; automatic writes to Files are not available in the iPhone web app. Keep the exported file private.
