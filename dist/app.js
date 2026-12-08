@@ -19,7 +19,7 @@ async function checkAppUpdate(manual=false){
   if(!navigator.onLine){if(manual)$('updateStatus').textContent='Offline. Your saved trails are safe; updates will retry online.';return;}
   if(!registration){if(manual)$('updateStatus').textContent='App updates are unavailable in this browser.';return;}
   updateChecking=true;
-  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 9).';}
+  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 10).';}
   catch{if(manual)$('updateStatus').textContent='Could not check now. Your saved trails are unchanged; updates will retry.';}
   finally{updateChecking=false;}
 }
@@ -48,15 +48,18 @@ function status(s){$('status').textContent=s;}
 function settingsStatus(s){$('settingsStatus').textContent=s;}
 // Capture and remove the fragment before any asynchronous work. Fragments are
 // not sent in HTTP requests; review contents are never committed to GitHub.
-let pendingImport;
-if(location.hash.startsWith('#import=')){
-  const raw=location.hash.slice(8);history.replaceState(null,'',location.pathname+location.search);
-  try{if(raw.length>100000)throw Error('Import link too large.');pendingImport=JSON.parse(new TextDecoder().decode(Trails.un64(raw.replace(/-/g,'+').replace(/_/g,'/'))));}catch{status('Invalid trail import link.');}
+const pendingImports=[];
+let importingLink=false;
+function captureImportLink(hash=location.hash){
+  if(!hash.startsWith('#import='))return;
+  const raw=hash.slice(8);if(location.hash===hash)history.replaceState(null,'',location.pathname+location.search);
+  try{if(raw.length>100000)throw Error('Import link too large.');pendingImports.push(JSON.parse(new TextDecoder().decode(Trails.un64(raw.replace(/-/g,'+').replace(/_/g,'/')))));}catch{status('Invalid trail import link.');}
 }
+captureImportLink();
 async function importLink(){
-  if(!pendingImport)return;
-  const payload=pendingImport;pendingImport=null;
-  if(![1,2].includes(payload.version)||!Array.isArray(payload.trails)||!payload.trails.length||payload.trails.length>100)throw Error('Invalid trail import link.');
+  if(!pendingImports.length)return;
+  const payload=pendingImports.shift();
+  if(!payload||![1,2].includes(payload.version)||!Array.isArray(payload.trails)||!payload.trails.length||payload.trails.length>100)throw Error('Invalid trail import link.');
   const checked=payload.trails.map(Trails.validate);
   if(!confirm('Save these reviews on this device?\n\n'+checked.map(t=>`${t.city}: ${t.name} · ${t.status==='want-to-go'?'Want to go':t.rating+'/5'}`).join('\n')))return;
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(payload)));
@@ -66,6 +69,15 @@ async function importLink(){
   }else count=await Trails.ingest(payload,receiptId);
   await reload();status(count?`${count} reviews saved on this device.`:'These reviews were already imported on this device.');
 }
+// Reopening a link in this document must use the same confirmation and receipt
+// path as startup. Serialize links without resetting an open editor's draft.
+async function processImportLinks(){
+  if(importingLink)return;
+  importingLink=true;
+  try{while(pendingImports.length){try{await importLink();}catch(e){status('Import failed: '+e.message);}}}
+  finally{importingLink=false;}
+}
+window.addEventListener('hashchange',e=>{captureImportLink(e.newURL?new URL(e.newURL).hash:location.hash);processImportLinks();});
 function direction(t){const dest=t.lat!==null?`${t.lat},${t.lon}`:[t.address||t.name,t.city].join(', ');return 'https://maps.apple.com/?daddr='+encodeURIComponent(dest)+'&dirflg=d';}
 function card(t){const el=document.createElement('article');el.className='card';el.innerHTML=`<div class="card-top"><span class="badge ${escapeHTML(t.difficulty)}">${escapeHTML(t.difficulty||'Not specified')}</span><span class="rating">${t.status==='want-to-go'?'Want to go':'★ '+String(t.rating)+' <small>/ 5</small>'}</span></div><h3>${escapeHTML(t.name)}</h3><div class="meta">${escapeHTML(t.city)}${t.distance!==null?' · '+escapeHTML(t.distance)+' mi':''}${t.lat===null?' · No map pin':''}</div><p>${escapeHTML(t.description)}</p><div class="card-bottom"><a href="${direction(t)}" target="_blank" rel="noopener">Get directions ↗</a><button class="quiet">Edit notes</button></div>`;el.querySelector('button').onclick=()=>edit(t);return el;}
 function filtered(){const query=$('search').value.trim().toLowerCase(),city=$('cityFilter').value,stage=$('statusFilter').value;return trails.filter(t=>(!stage||(t.status||'visited')===stage)&&(!city||t.city===city)&&(!query||[t.name,t.city,t.description,t.address].join(' ').toLowerCase().includes(query))).sort((a,b)=>$('sort').value==='rating'?(b.rating??-1)-(a.rating??-1):$('sort').value==='name'?a.name.localeCompare(b.name):b.updatedAt.localeCompare(a.updatedAt));}
@@ -121,7 +133,7 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installProm
   }
   checkAppUpdate();
   setInterval(()=>{if(!document.hidden)checkAppUpdate();},30*60*1000);
-  try{await importLink();}catch(e){status('Import failed: '+e.message);}
+  await processImportLinks();
   try{if((await Trails.get('settings','github'))?.token)await sync();}
   catch(e){status('Could not check deliveries: '+e.message);}
 })();
