@@ -65,3 +65,9 @@ Version 4 checks for updates on opening, returning online/visible, and every 30 
 Open **Auto Backup** in settings or notebook tools and choose a writable external folder on a supported browser. It keeps up to two distinct saved versions of saved trails only; GitHub tokens, delivery keys and inbox receipts are excluded. The existing encrypted backup still supports transferring the delivery identity. Restore only after reviewing the confirmation. Existing manual backup options are unchanged.
 
 Automatic backup files are written only to the selected folder; the web app stores the folder permission, not copies. iPhone Safari and Home Screen web apps cannot write automatically to a chosen Files folder. Use the regular manual export and **Save to Files** instead. Keep your exported files private.
+
+### Startup regressions
+
+With `jsdom` and `fake-indexeddb` available, run `node --test tests/startup-dom.test.mjs` to exercise the maintained HTML/app entry point with isolated synthetic storage and a failed first service worker installation. If dependencies are installed elsewhere, set `JSDOM_PATH` to `jsdom/lib/api.js` and `FAKE_INDEXEDDB_PATH` as above. These DOM tests cover confirmed/cancelled imports, receipt replay protection, manual entry after an invalid link, initial delivery fallback, and genuine storage failures. They do not substitute for installation/offline checks in a real browser or on the intended phone.
+
+With Playwright and its Chromium browser available, run `node --test tests/startup.test.mjs` for the real HTML entry point at a 390 × 844 viewport, the same startup fixtures, and a real service-worker offline reload. `PLAYWRIGHT_PATH` may point to Playwright's `index.mjs`; `CHROMIUM_PATH` may point to an existing compatible Chromium executable. All fixtures use a fresh browser context and synthetic reviews; external requests are blocked.

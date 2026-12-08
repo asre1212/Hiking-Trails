@@ -19,7 +19,7 @@ async function checkAppUpdate(manual=false){
   if(!navigator.onLine){if(manual)$('updateStatus').textContent='Offline. Your saved trails are safe; updates will retry online.';return;}
   if(!registration){if(manual)$('updateStatus').textContent='App updates are unavailable in this browser.';return;}
   updateChecking=true;
-  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 5).';}
+  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 8).';}
   catch{if(manual)$('updateStatus').textContent='Could not check now. Your saved trails are unchanged; updates will retry.';}
   finally{updateChecking=false;}
 }
@@ -105,4 +105,23 @@ $('syncBtn').onclick=sync;
 function online(){ $('onlineStatus').textContent=navigator.onLine?'Online':'Offline';if(!navigator.onLine)status('Offline. Your saved reviews are available; maps and delivery need internet.');}
 window.addEventListener('online',()=>{online();sync();checkAppUpdate();});window.addEventListener('offline',online);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();checkAppUpdate();}});
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('installBtn').hidden=false;});$('installBtn').onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;$('installBtn').hidden=true;}};
-(async()=>{try{await reload();online();if('serviceWorker'in navigator){try{registration=await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'});registration.addEventListener('updatefound',()=>watchWorker(registration.installing));watchWorker(registration.installing);activateReadyUpdate();const installing=registration.installing;if(installing&&!navigator.serviceWorker.controller&&installing.state!=='activated')await new Promise(resolve=>{installing.addEventListener('statechange',()=>{if(['activated','redundant'].includes(installing.state))resolve();});});registration=await navigator.serviceWorker.ready;navigator.serviceWorker.addEventListener('message',async e=>{if(e.data?.type==='SYNC_RESULT'){await reload();if(!syncing)status(e.data.result.message);}});}catch{status('Offline cache unavailable in this browser. Local reviews still save.');}}await checkAppUpdate();setInterval(()=>{if(!document.hidden)checkAppUpdate();},30*60*1000);await importLink();if((await Trails.get('settings','github'))?.token)await sync();}catch(e){status('Local storage could not open. Enable website storage and reload. '+e.message);$('addBtn').disabled=true;}})();
+(async()=>{
+  try{await reload();}
+  catch(e){status('Local storage could not open. Enable website storage and reload. '+e.message);$('addBtn').disabled=true;return;}
+  online();
+  if('serviceWorker'in navigator){
+    try{
+      registration=await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'});
+      registration.addEventListener('updatefound',()=>watchWorker(registration.installing));
+      watchWorker(registration.installing);activateReadyUpdate();
+      // First installation can fail while local storage remains usable. Imports
+      // and deliveries already have an IndexedDB fallback; never wait for ready.
+      navigator.serviceWorker.addEventListener('message',async e=>{if(e.data?.type==='SYNC_RESULT'){await reload();if(!syncing)status(e.data.result.message);}});
+    }catch{status('Offline cache unavailable in this browser. Local reviews still save.');}
+  }
+  checkAppUpdate();
+  setInterval(()=>{if(!document.hidden)checkAppUpdate();},30*60*1000);
+  try{await importLink();}catch(e){status('Import failed: '+e.message);}
+  try{if((await Trails.get('settings','github'))?.token)await sync();}
+  catch(e){status('Could not check deliveries: '+e.message);}
+})();
