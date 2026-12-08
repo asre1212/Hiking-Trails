@@ -19,7 +19,7 @@ async function checkAppUpdate(manual=false){
   if(!navigator.onLine){if(manual)$('updateStatus').textContent='Offline. Your saved trails are safe; updates will retry online.';return;}
   if(!registration){if(manual)$('updateStatus').textContent='App updates are unavailable in this browser.';return;}
   updateChecking=true;
-  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 10).';}
+  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 11).';}
   catch{if(manual)$('updateStatus').textContent='Could not check now. Your saved trails are unchanged; updates will retry.';}
   finally{updateChecking=false;}
 }
@@ -49,7 +49,7 @@ function settingsStatus(s){$('settingsStatus').textContent=s;}
 // Capture and remove the fragment before any asynchronous work. Fragments are
 // not sent in HTTP requests; review contents are never committed to GitHub.
 const pendingImports=[];
-let importingLink=false;
+let importingLink=null,storageReady=false;
 function captureImportLink(hash=location.hash){
   if(!hash.startsWith('#import='))return;
   const raw=hash.slice(8);if(location.hash===hash)history.replaceState(null,'',location.pathname+location.search);
@@ -71,11 +71,14 @@ async function importLink(){
 }
 // Reopening a link in this document must use the same confirmation and receipt
 // path as startup. Serialize links without resetting an open editor's draft.
-async function processImportLinks(){
-  if(importingLink)return;
-  importingLink=true;
-  try{while(pendingImports.length){try{await importLink();}catch(e){status('Import failed: '+e.message);}}}
-  finally{importingLink=false;}
+function processImportLinks(){
+  if(!storageReady)return Promise.resolve();
+  if(importingLink)return importingLink;
+  importingLink=Promise.resolve().then(async()=>{
+    try{while(pendingImports.length){try{await importLink();}catch(e){status('Import failed: '+e.message);}}}
+    finally{importingLink=null;}
+  });
+  return importingLink;
 }
 window.addEventListener('hashchange',e=>{captureImportLink(e.newURL?new URL(e.newURL).hash:location.hash);processImportLinks();});
 function direction(t){const dest=t.lat!==null?`${t.lat},${t.lon}`:[t.address||t.name,t.city].join(', ');return 'https://maps.apple.com/?daddr='+encodeURIComponent(dest)+'&dirflg=d';}
@@ -120,7 +123,9 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installProm
 (async()=>{
   try{await reload();}
   catch(e){status('Local storage could not open. Enable website storage and reload. '+e.message);$('addBtn').disabled=true;return;}
-  online();
+  storageReady=true;online();
+  // Local imports need a healthy journal, not a completed worker registration.
+  await processImportLinks();
   if('serviceWorker'in navigator){
     try{
       registration=await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'});
@@ -129,7 +134,7 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installProm
       // First installation can fail while local storage remains usable. Imports
       // and deliveries already have an IndexedDB fallback; never wait for ready.
       navigator.serviceWorker.addEventListener('message',async e=>{if(e.data?.type==='SYNC_RESULT'){await reload();if(!syncing)status(e.data.result.message);}});
-    }catch{status('Offline cache unavailable in this browser. Local reviews still save.');}
+    }catch{const message='Offline cache unavailable in this browser. Local reviews still save.';$('updateStatus').textContent=message;if(!$('status').textContent)status(message);}
   }
   checkAppUpdate();
   setInterval(()=>{if(!document.hidden)checkAppUpdate();},30*60*1000);

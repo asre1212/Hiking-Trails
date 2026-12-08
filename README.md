@@ -77,3 +77,14 @@ Auto Backup verifies the SHA-256 checksum of the stored payload before restoring
 Import links also work when this journal is already open in the same tab. Each valid batch still asks for confirmation and retains receipt deduplication; opening a link does not reset an open editor's draft. In map view, an unrated Want to go trail uses a star pin with an explicit Want to go accessible label. The editor and settings dialogs are named by their visible headings.
 
 Run `node --test tests/workflows.test.mjs` with the Playwright/Chromium paths above for local map/filter/directions, stubbed geocoding/tiles, keyboard/dialog, draft-retention, and same-document import checks. These fixtures do not contact the live map provider or inbox.
+
+### Restore compatibility
+
+| Restore route | Trail behavior | Delivery identity and receipts | GitHub connection |
+| --- | --- | --- | --- |
+| Encrypted manual backup, envelope v1 with legacy payload v1 or current payload v2 | Merge by ID; matching trails are replaced and unrelated local trails remain | Restores the backed-up delivery keys and merges receipts | Token is never exported; a successful UI restore disconnects the local GitHub connection so you can reconnect deliberately |
+| Current Auto Backup file, format v1 with its stored SHA-256 checksum | Replace the saved trail collection after verification and confirmation | Existing delivery keys, receipts and other settings stay unchanged | Existing connection stays unchanged |
+
+A selected valid Auto Backup file does not require its old folder to be connected. Automatic writes still go only to an explicitly selected external folder. Link imports wait for the first successful local journal read and can proceed before service-worker registration finishes; a failed batch can be retried by reopening its link without discarding the next queued batch.
+
+Run `node --test tests/startup-order.test.mjs` with the same browser paths for local delayed-startup, pending-worker, import ordering and retry fixtures. Cross-document visibility and modal focus probes are included in the normal workflow tests; headless focus behavior is not physical-device or screen-reader certification.

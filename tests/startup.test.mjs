@@ -89,7 +89,7 @@ try{
   const {context,page}=await fresh();let confirms=0;page.on('dialog',async d=>{confirms++;await d.accept();});
   try{
    await page.goto(base+'/');
-   await page.evaluate(async t=>{await Trails.write('trails',[Trails.validate(t)]);await Trails.write('settings',[{id:'compatibility-marker',value:'keep'}]);await Trails.write('receipts',[{id:'compatibility-receipt',at:'2026-01-01'}]);},trail);
+   await page.evaluate(async t=>{await Trails.write('trails',[Trails.validate(t)]);await Trails.write('settings',[{id:'compatibility-marker',value:'keep'},{id:'github',repo:'synthetic/fixture',branch:'main',token:'synthetic-compatibility-only'}]);window.syntheticIdentity=(await Trails.keys()).publicKey.n;await Trails.write('receipts',[{id:'compatibility-receipt',at:'2026-01-01'}]);},trail);
    await page.locator('#settingsBtn').click();await page.locator('#autoBackupBtn').click();
    const panel=page.locator('dialog[aria-label="Auto Backup"]');await panel.locator('input[type=file]').waitFor({state:'attached'});
    const data={trails:[{...trail,id:'restored-fixture',name:' Synthetic restored trail '}]};
@@ -101,29 +101,31 @@ try{
    await select({...envelope,digest:'incomplete'});await panel.getByRole('status').filter({hasText:'verification failed'}).waitFor();assert.equal(confirms,0);
    await select(envelope);await panel.getByRole('status').filter({hasText:'Backup restored.'}).waitFor();assert.equal(confirms,1);
    assert.deepEqual(await page.evaluate(async()=>{const rows=await Trails.all('trails');return rows.map(t=>[t.id,t.name,t.status]);}),[['restored-fixture','Synthetic restored trail','visited']]);
-   assert.equal(await page.evaluate(async()=>(await Trails.get('settings','compatibility-marker')).value),'keep');assert.ok(await page.evaluate(()=>Trails.get('receipts','compatibility-receipt')));
+   assert.equal(await page.evaluate(async()=>(await Trails.get('settings','compatibility-marker')).value),'keep');assert.ok(await page.evaluate(()=>Trails.get('receipts','compatibility-receipt')));assert.equal(await page.evaluate(async()=>(await Trails.get('settings','github')).token),'synthetic-compatibility-only');assert.equal(await page.evaluate(async()=>(await Trails.keys()).publicKey.n===window.syntheticIdentity),true);
    assert.equal(await page.evaluate(async()=>{const db=await new Promise((res,rej)=>{const r=indexedDB.open('journal-external-folder-v1');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});if(!db.objectStoreNames.contains('folders')){db.close();return 0;}return new Promise((res,rej)=>{const r=db.transaction('folders').objectStore('folders').count();r.onsuccess=()=>{db.close();res(r.result);};r.onerror=()=>rej(r.error);});}),0);
   }finally{await context.close();}
  });
  await test('native encrypted export and supported legacy restore remain compatible',async()=>{
   const {context,page}=await fresh();page.on('dialog',d=>d.accept());
   try{
-   await page.goto(base+'/');await page.evaluate(t=>Trails.write('trails',[Trails.validate(t)]),trail);
+   await page.goto(base+'/');await page.evaluate(async t=>{await Trails.write('trails',[Trails.validate(t)]);await Trails.write('settings',[{id:'github',repo:'synthetic/fixture',branch:'main',token:'synthetic-export-only'},{id:'native-marker',value:'keep'}]);await Trails.write('receipts',[{id:'native-receipt',at:'2026-01-01'}]);},trail);
    await page.locator('#settingsBtn').click();await page.locator('#backupPassword').fill('synthetic-password');await page.locator('#backupBtn').click();await page.locator('#saveBackupBtn').waitFor({state:'visible'});
    const downloading=page.waitForEvent('download');await page.locator('#saveBackupBtn').click();const download=await downloading;const file=await readFile(await download.path());
    const exported=JSON.parse(file);assert.equal(exported.type,'hiking-trails-encrypted-backup');assert.equal(exported.version,1);
-   await page.evaluate(()=>Trails.remove('trails','startup-fixture'));await page.locator('#backupPassword').fill('synthetic-password');await page.locator('#backupFile').setInputFiles({name:'synthetic-native.json',mimeType:'application/json',buffer:file});
+   const contract=await page.evaluate(async envelope=>{const material=await crypto.subtle.importKey('raw',new TextEncoder().encode('synthetic-password'),'PBKDF2',false,['deriveKey']);const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt:Trails.un64(envelope.salt),iterations:310000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['decrypt']);const p=JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:Trails.un64(envelope.iv)},key,Trails.un64(envelope.data))));return {version:p.version,identity:!!p.keys?.privateKey,receipt:p.receipts.some(r=>r.id==='native-receipt'),token:JSON.stringify(p).includes('synthetic-export-only')};},exported);assert.deepEqual(contract,{version:2,identity:true,receipt:true,token:false});await page.evaluate(async()=>{window.exportedIdentity=(await Trails.keys()).publicKey.n;await Trails.remove('settings','keys');window.receivingIdentity=(await Trails.keys()).publicKey.n;await Trails.write('receipts',[{id:'receiving-device-receipt',at:'2026-02-01'}]);});assert.equal(await page.evaluate(()=>window.exportedIdentity!==window.receivingIdentity),true);
+   await page.evaluate(async()=>{await Trails.write('trails',[Trails.validate({id:'native-unrelated',name:'Synthetic unrelated trail',city:'Test city',rating:4,description:'Retain this unrelated review.'}),Trails.validate({id:'startup-fixture',name:'Synthetic edited trail',city:'Test city',rating:3,description:'Replace this matching ID from the backup.'})]);});await page.locator('#backupPassword').fill('synthetic-password');await page.locator('#backupFile').setInputFiles({name:'synthetic-native.json',mimeType:'application/json',buffer:file});
    await page.waitForFunction(()=>document.querySelector('#settingsStatus').textContent.includes('1 trails restored'));
-   assert.equal(await page.evaluate(async()=>(await Trails.get('trails','startup-fixture')).rating),4);
+   assert.equal(await page.evaluate(async()=>(await Trails.get('trails','startup-fixture')).rating),4);assert.ok(await page.evaluate(()=>Trails.get('trails','native-unrelated')));assert.equal(await page.evaluate(()=>Trails.get('settings','github')),undefined);assert.equal(await page.evaluate(async()=>(await Trails.get('settings','native-marker')).value),'keep');assert.ok(await page.evaluate(()=>Trails.get('receipts','native-receipt')));assert.ok(await page.evaluate(()=>Trails.get('receipts','receiving-device-receipt')));assert.equal(await page.evaluate(async()=>(await Trails.keys()).publicKey.n===window.exportedIdentity),true);
    const legacy=await page.evaluate(async t=>{
     const payload={type:'hiking-trails-backup',version:1,createdAt:'2026-01-01T00:00:00.000Z',trails:[{...t,id:'legacy-fixture'}],keys:await Trails.keys(),receipts:[]};
     const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),material=await crypto.subtle.importKey('raw',new TextEncoder().encode('synthetic-password'),'PBKDF2',false,['deriveKey']);
     const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:310000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['encrypt']);
     return {type:'hiking-trails-encrypted-backup',version:1,salt:Trails.b64(salt),iv:Trails.b64(iv),data:Trails.b64(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(payload))))};
    },trail);
+   await page.evaluate(async()=>{await Trails.write('settings',[{id:'github',repo:'synthetic/fixture',branch:'main',token:'synthetic-legacy-only'}]);await Trails.remove('settings','keys');await Trails.keys();});
    await page.locator('#backupPassword').fill('synthetic-password');await page.locator('#backupFile').setInputFiles({name:'synthetic-legacy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(legacy))});
-   await page.waitForFunction(()=>document.querySelector('#total').textContent==='2');
-   assert.equal(await page.evaluate(async()=>(await Trails.get('trails','legacy-fixture')).status),'visited');
+   await page.waitForFunction(()=>document.querySelector('#total').textContent==='3');
+   assert.equal(await page.evaluate(async()=>(await Trails.get('trails','legacy-fixture')).status),'visited');assert.equal(await page.evaluate(()=>Trails.get('settings','github')),undefined);assert.equal(await page.evaluate(async()=>(await Trails.keys()).publicKey.n===window.exportedIdentity),true);assert.ok(await page.evaluate(()=>Trails.get('receipts','receiving-device-receipt')));
   }finally{await context.close();}
  });
  await test('failed candidate shell install retains the healthy offline app',async()=>{
