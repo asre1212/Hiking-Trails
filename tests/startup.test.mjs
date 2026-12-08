@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
+import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {resolve,extname} from 'node:path';
 const {chromium}=await import(process.env.PLAYWRIGHT_PATH||'playwright');
 const root=resolve('dist');
+let candidateShell=false;
 const server=createServer(async(req,res)=>{
-  try{const pathname=new URL(req.url,'http://localhost').pathname;const file=resolve(root,'.'+(pathname==='/'?'/index.html':pathname));if(!file.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.webmanifest':'application/manifest+json','.svg':'image/svg+xml','.png':'image/png'})[extname(file)]||'application/octet-stream');res.end(await readFile(file));}catch{res.writeHead(404);res.end();}
+  try{const pathname=new URL(req.url,'http://localhost').pathname;if(pathname==='/sibling/'||pathname==='/sibling/index.html'){res.setHeader('Content-Type','text/html');res.end('<!doctype html><title>Synthetic sibling</title><p id="sibling">Synthetic sibling offline shell</p><script>navigator.serviceWorker.register("./sw.js")</script>');return;}if(pathname==='/sibling/sw.js'){res.setHeader('Content-Type','text/javascript');res.end("const C='synthetic-sibling-v1';self.addEventListener('install',e=>e.waitUntil(caches.open(C).then(c=>c.addAll(['./','./index.html'])).then(()=>self.skipWaiting())));self.addEventListener('activate',e=>e.waitUntil(self.clients.claim()));self.addEventListener('fetch',e=>e.respondWith(caches.open(C).then(c=>c.match(e.request)).then(r=>r||fetch(e.request))));");return;}const file=resolve(root,'.'+(pathname==='/'?'/index.html':pathname));if(!file.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.webmanifest':'application/manifest+json','.svg':'image/svg+xml','.png':'image/png'})[extname(file)]||'application/octet-stream');if(candidateShell==='broken'&&pathname==='/app.js'){res.writeHead(503);res.end('Synthetic unavailable asset');return;}let body=await readFile(file);if(candidateShell&&pathname==='/sw.js')body=Buffer.from(body.toString().replace(/const CACHE='([^']+)'/,"const CACHE='$1-candidate'"));res.end(body);}catch{res.writeHead(404);res.end();}
 });
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
 const base=`http://127.0.0.1:${server.address().port}`;
@@ -82,5 +84,71 @@ try{
    await context.setOffline(true);await page.reload();await page.waitForFunction(()=>document.querySelector('#total').textContent==='1');
    assert.match(await page.locator('#results').textContent(),/Synthetic offline trail/);assert.equal(await page.locator('#addBtn').isEnabled(),true);
   }finally{await context.close();}
+ });
+ await test('manual Auto Backup file verifies checksum before replacing trails without a folder',async()=>{
+  const {context,page}=await fresh();let confirms=0;page.on('dialog',async d=>{confirms++;await d.accept();});
+  try{
+   await page.goto(base+'/');
+   await page.evaluate(async t=>{await Trails.write('trails',[Trails.validate(t)]);await Trails.write('settings',[{id:'compatibility-marker',value:'keep'}]);await Trails.write('receipts',[{id:'compatibility-receipt',at:'2026-01-01'}]);},trail);
+   await page.locator('#settingsBtn').click();await page.locator('#autoBackupBtn').click();
+   const panel=page.locator('dialog[aria-label="Auto Backup"]');await panel.locator('input[type=file]').waitFor({state:'attached'});
+   const data={trails:[{...trail,id:'restored-fixture',name:' Synthetic restored trail '}]};
+   const envelope={format:'local-auto-backup',version:1,app:'hiking-trails',savedAt:'2026-01-01T00:00:00.000Z',seq:1,digest:createHash('sha256').update(JSON.stringify(data)).digest('hex'),data};
+   const select=async item=>panel.locator('input[type=file]').setInputFiles({name:'synthetic-auto-backup.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(item))});
+   await select({...envelope,digest:'0'.repeat(64)});
+   await panel.getByRole('status').filter({hasText:'verification failed'}).waitFor();assert.equal(confirms,0);
+   assert.equal(await page.evaluate(async()=>(await Trails.all('trails'))[0].id),trail.id);
+   await select({...envelope,digest:'incomplete'});await panel.getByRole('status').filter({hasText:'verification failed'}).waitFor();assert.equal(confirms,0);
+   await select(envelope);await panel.getByRole('status').filter({hasText:'Backup restored.'}).waitFor();assert.equal(confirms,1);
+   assert.deepEqual(await page.evaluate(async()=>{const rows=await Trails.all('trails');return rows.map(t=>[t.id,t.name,t.status]);}),[['restored-fixture','Synthetic restored trail','visited']]);
+   assert.equal(await page.evaluate(async()=>(await Trails.get('settings','compatibility-marker')).value),'keep');assert.ok(await page.evaluate(()=>Trails.get('receipts','compatibility-receipt')));
+   assert.equal(await page.evaluate(async()=>{const db=await new Promise((res,rej)=>{const r=indexedDB.open('journal-external-folder-v1');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);});if(!db.objectStoreNames.contains('folders')){db.close();return 0;}return new Promise((res,rej)=>{const r=db.transaction('folders').objectStore('folders').count();r.onsuccess=()=>{db.close();res(r.result);};r.onerror=()=>rej(r.error);});}),0);
+  }finally{await context.close();}
+ });
+ await test('native encrypted export and supported legacy restore remain compatible',async()=>{
+  const {context,page}=await fresh();page.on('dialog',d=>d.accept());
+  try{
+   await page.goto(base+'/');await page.evaluate(t=>Trails.write('trails',[Trails.validate(t)]),trail);
+   await page.locator('#settingsBtn').click();await page.locator('#backupPassword').fill('synthetic-password');await page.locator('#backupBtn').click();await page.locator('#saveBackupBtn').waitFor({state:'visible'});
+   const downloading=page.waitForEvent('download');await page.locator('#saveBackupBtn').click();const download=await downloading;const file=await readFile(await download.path());
+   const exported=JSON.parse(file);assert.equal(exported.type,'hiking-trails-encrypted-backup');assert.equal(exported.version,1);
+   await page.evaluate(()=>Trails.remove('trails','startup-fixture'));await page.locator('#backupPassword').fill('synthetic-password');await page.locator('#backupFile').setInputFiles({name:'synthetic-native.json',mimeType:'application/json',buffer:file});
+   await page.waitForFunction(()=>document.querySelector('#settingsStatus').textContent.includes('1 trails restored'));
+   assert.equal(await page.evaluate(async()=>(await Trails.get('trails','startup-fixture')).rating),4);
+   const legacy=await page.evaluate(async t=>{
+    const payload={type:'hiking-trails-backup',version:1,createdAt:'2026-01-01T00:00:00.000Z',trails:[{...t,id:'legacy-fixture'}],keys:await Trails.keys(),receipts:[]};
+    const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),material=await crypto.subtle.importKey('raw',new TextEncoder().encode('synthetic-password'),'PBKDF2',false,['deriveKey']);
+    const key=await crypto.subtle.deriveKey({name:'PBKDF2',salt,iterations:310000,hash:'SHA-256'},material,{name:'AES-GCM',length:256},false,['encrypt']);
+    return {type:'hiking-trails-encrypted-backup',version:1,salt:Trails.b64(salt),iv:Trails.b64(iv),data:Trails.b64(await crypto.subtle.encrypt({name:'AES-GCM',iv},key,new TextEncoder().encode(JSON.stringify(payload))))};
+   },trail);
+   await page.locator('#backupPassword').fill('synthetic-password');await page.locator('#backupFile').setInputFiles({name:'synthetic-legacy.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(legacy))});
+   await page.waitForFunction(()=>document.querySelector('#total').textContent==='2');
+   assert.equal(await page.evaluate(async()=>(await Trails.get('trails','legacy-fixture')).status),'visited');
+  }finally{await context.close();}
+ });
+ await test('failed candidate shell install retains the healthy offline app',async()=>{
+  const context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage();await context.route('https://**/*',route=>route.abort());
+  try{
+   await page.goto(base+'/');await page.waitForFunction(()=>navigator.serviceWorker.controller,{},{timeout:10000});await page.evaluate(t=>Trails.write('trails',[Trails.validate(t)]),trail);
+   await page.evaluate(async()=>{const reg=await navigator.serviceWorker.getRegistration();reg.addEventListener('updatefound',()=>{const worker=reg.installing;worker.addEventListener('statechange',()=>window.__candidateState=worker.state);});});
+   candidateShell='broken';await page.locator('#settingsBtn').click();await page.locator('#updateBtn').click();
+   await page.waitForFunction(()=>window.__candidateState==='redundant',{},{timeout:10000});
+   await context.setOffline(true);await page.reload();await page.waitForFunction(()=>document.querySelector('#total').textContent==='1');
+   assert.match(await page.locator('#results').textContent(),/Synthetic startup trail/);assert.equal(await page.locator('#addBtn').isEnabled(),true);
+  }finally{candidateShell=false;await context.close();}
+ });
+ await test('successful app update keeps open forms and a same-origin sibling offline shell intact',async()=>{
+  const context=await browser.newContext({viewport:{width:390,height:844}}),page=await context.newPage(),sibling=await context.newPage();await context.route('https://**/*',route=>route.abort());
+  try{
+   await page.goto(base+'/');await page.waitForFunction(()=>navigator.serviceWorker.controller,{},{timeout:10000});await page.evaluate(t=>Trails.write('trails',[Trails.validate(t)]),trail);
+   await sibling.goto(base+'/sibling/');await sibling.waitForFunction(()=>navigator.serviceWorker.controller?.scriptURL.endsWith('/sibling/sw.js'),{},{timeout:10000});
+   await context.setOffline(true);await page.reload();await sibling.reload();await page.waitForFunction(()=>document.querySelector('#total').textContent==='1');assert.match(await sibling.locator('#sibling').textContent(),/offline shell/);
+   await context.setOffline(false);await page.locator('#settingsBtn').click();candidateShell='healthy';await page.locator('#updateBtn').click();
+   await page.waitForFunction(()=>document.querySelector('#updateStatus').textContent.includes('Update ready'),{},{timeout:10000});assert.equal(await page.locator('#settings').evaluate(d=>d.open),true);
+   await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),page.locator('#settings [data-close="settings"]').click()]);await page.waitForFunction(()=>document.querySelector('#total').textContent==='1');
+   const keys=await page.evaluate(()=>caches.keys());assert.ok(keys.includes('synthetic-sibling-v1'));assert.ok(keys.some(k=>k.startsWith('hiking-trails-')&&k.endsWith('-candidate')));
+   assert.equal(await sibling.evaluate(async()=>new URL((await navigator.serviceWorker.getRegistration()).scope).pathname),'/sibling/');
+   await context.setOffline(true);await page.reload();await sibling.reload();await page.waitForFunction(()=>document.querySelector('#total').textContent==='1');assert.match(await sibling.locator('#sibling').textContent(),/offline shell/);
+  }finally{candidateShell=false;await context.close();}
  });
 }finally{await browser.close();await new Promise(r=>server.close(r));}
