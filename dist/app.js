@@ -21,7 +21,7 @@ async function checkAppUpdate(manual=false){
   if(!navigator.onLine){if(manual)$('updateStatus').textContent='Offline. Your saved trails are safe; updates will retry online.';return;}
   if(!registration){if(manual)$('updateStatus').textContent='App updates are unavailable in this browser.';return;}
   updateChecking=true;
-  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 17).';}
+  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 18).';}
   catch{if(manual)$('updateStatus').textContent='Could not check now. Your saved trails are unchanged; updates will retry.';}
   finally{updateChecking=false;}
 }
@@ -48,6 +48,7 @@ const autoBackup=window.AutoBackup.create({
 $('autoBackupBtn').onclick=()=>autoBackup.open();
 function status(s){$('status').textContent=s;}
 function settingsStatus(s){$('settingsStatus').textContent=s;}
+function deliveryMessage(result){return result.message+(result.errors?.length?'\n'+result.errors.join('\n'):'');}
 // Capture and remove the fragment before any asynchronous work. Fragments are
 // not sent in HTTP requests; review contents are never committed to GitHub.
 function captureImportLink(hash=location.hash){
@@ -115,7 +116,7 @@ $('githubForm').onsubmit=async e=>{e.preventDefault();try{const old=await Trails
 $('disconnectBtn').onclick=async()=>{await Trails.remove('settings','github');$('token').value='';settingsStatus('GitHub connection removed from this device.');};
 $('publicKeyBtn').onclick=async()=>{try{const k=await Trails.keys();download('delivery-key.json',{type:'hiking-trails-public-key',version:1,publicKey:k.publicKey});settingsStatus('Public key exported. Commit only delivery-key.json to GitHub.');}catch(e){settingsStatus(e.message);}};
 $('deliveryBtn').onclick=()=>$('deliveryFile').click();$('deliveryFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(f.size>2000000)throw Error('Delivery is too large.');const text=await f.text(),hash=Trails.b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));const n=await Trails.ingest(await Trails.decryptDelivery(JSON.parse(text)),'file:'+hash);await reload();settingsStatus(`${n} trails imported locally. The selected file stays in your Files app until you delete it.`);}catch(e){settingsStatus('Import failed: '+e.message);}finally{e.target.value='';}};
-async function sync(){if(syncing)return;syncing=true;$('syncBtn').disabled=true;status('Checking encrypted deliveries…');try{let result;const worker=registration?.active;if(worker){const channel=new MessageChannel();result=await new Promise((res,rej)=>{const timer=setTimeout(()=>rej(Error('Delivery check is still running. Reopen the app or check again.')),90000);channel.port1.onmessage=e=>{clearTimeout(timer);e.data.error?rej(Error(e.data.error)):res(e.data.result);};worker.postMessage({type:'SYNC_INBOX'},[channel.port2]);});}else result=await Trails.syncInbox();status(result.message+(result.errors?.length?'\n'+result.errors.join('\n'):''));await reload();if(result.errors?.length)await registration?.sync?.register('hiking-inbox').catch(()=>{});}catch(e){status(e.message);await registration?.sync?.register('hiking-inbox').catch(()=>{});}finally{syncing=false;$('syncBtn').disabled=false;activateReadyUpdate();}}
+async function sync(){if(syncing)return;syncing=true;$('syncBtn').disabled=true;status('Checking encrypted deliveries…');try{let result;const worker=registration?.active;if(worker){const channel=new MessageChannel();result=await new Promise((res,rej)=>{const timer=setTimeout(()=>rej(Error('Delivery check is still running. Reopen the app or check again.')),90000);channel.port1.onmessage=e=>{clearTimeout(timer);e.data.error?rej(Error(e.data.error)):res(e.data.result);};worker.postMessage({type:'SYNC_INBOX'},[channel.port2]);});}else result=await Trails.syncInbox();status(deliveryMessage(result));await reload();if(result.errors?.length)await registration?.sync?.register('hiking-inbox').catch(()=>{});}catch(e){status(e.message);await registration?.sync?.register('hiking-inbox').catch(()=>{});}finally{syncing=false;$('syncBtn').disabled=false;activateReadyUpdate();}}
 async function checkInitialDeliveries(){
   initialDeliveryPending=true;
   try{if((await Trails.get('settings','github'))?.token)await sync();}
@@ -140,7 +141,7 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installProm
       watchWorker(registration.installing);activateReadyUpdate();
       // First installation can fail while local storage remains usable. Imports
       // and deliveries already have an IndexedDB fallback; never wait for ready.
-      navigator.serviceWorker.addEventListener('message',async e=>{if(e.data?.type==='SYNC_RESULT'){await reload();if(!syncing)status(e.data.result.message+(e.data.result.errors?.length?'\n'+e.data.result.errors.join('\n'):''));}});
+      navigator.serviceWorker.addEventListener('message',async e=>{if(e.data?.type==='SYNC_RESULT'){try{await reload();if(!syncing)status(deliveryMessage(e.data.result));}catch(error){if(!syncing)status(deliveryMessage(e.data.result)+'\nCould not refresh the view: '+error.message+' Reload the app.');}}});
     }catch{const message='Offline cache unavailable in this browser. Local reviews still save.';$('updateStatus').textContent=message;if(!$('status').textContent)status(message);}
   }
   checkAppUpdate();
