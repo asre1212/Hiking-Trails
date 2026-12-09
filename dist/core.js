@@ -13,8 +13,8 @@ globalThis.Trails = (() => {
   }
   async function all(store) { const d=await db(); return new Promise((res,rej)=>{const r=d.transaction(store).objectStore(store).getAll();r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);}); }
   async function get(store,id) { return (await all(store)).find(x=>x.id===id); }
-  async function write(store,items) { const d=await db(); return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');for(const x of items)t.objectStore(store).put(x);t.oncomplete=res;t.onabort=()=>rej(t.error);t.onerror=()=>{};}); }
-  async function remove(store,id) { const d=await db();return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');t.objectStore(store).delete(id);t.oncomplete=res;t.onabort=()=>rej(t.error);}); }
+  async function write(store,items) { const d=await db(); return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');for(const x of items)t.objectStore(store).put(x);t.oncomplete=res;t.onabort=()=>rej(t.error||Error('Save did not complete. Try again.'));t.onerror=()=>{};}); }
+  async function remove(store,id) { const d=await db();return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');t.objectStore(store).delete(id);t.oncomplete=res;t.onabort=()=>rej(t.error||Error('Delete did not complete. Try again.'));}); }
   async function restoreLocalTrails(trails){
     const d=await db();return new Promise((res,rej)=>{
       const t=d.transaction('trails','readwrite'),s=t.objectStore('trails');
@@ -54,7 +54,7 @@ globalThis.Trails = (() => {
     return new Promise((res,rej)=>{
       const t=d.transaction(['trails','receipts'],'readwrite'),receipts=t.objectStore('receipts'),r=receipts.get(receiptId);let count=0;
       r.onsuccess=()=>{ if(r.result)return;for(const trail of trails)t.objectStore('trails').put(trail);receipts.put({id:receiptId,at:new Date().toISOString()});count=trails.length; };
-      t.oncomplete=()=>res(count);t.onabort=()=>rej(t.error);t.onerror=()=>{};
+      t.oncomplete=()=>res(count);t.onabort=()=>rej(t.error||Error('Import did not complete. Try again.'));t.onerror=()=>{};
     });
   }
   async function passwordKey(password,salt,usages) {
