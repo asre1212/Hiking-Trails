@@ -1,13 +1,15 @@
 /* All review data remains in this origin's IndexedDB on the user's device. */
 const $=id=>document.getElementById(id),escapeHTML=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let trails=[],view='list',registration,installPrompt,syncing=false;
+let trails=[],view='list',registration,installPrompt,syncing=false,initialDeliveryPending=false;
+const pendingImports=[];
+let importingLink=null,storageReady=false;
 // Only the static shell changes; IndexedDB is never reset by an update.
 let updatePending=false,updateReloading=false,updateChecking=false;
 function activateReadyUpdate(){
   if(!registration?.waiting)return;
   updatePending=true;
-  $('updateStatus').textContent='Update ready. It will apply after you close open forms.';
-  if(document.querySelector('dialog[open]'))return;
+  $('updateStatus').textContent='Update ready. It will apply after open forms, imports and delivery checks finish.';
+  if(document.querySelector('dialog[open]')||importingLink||pendingImports.length||syncing||initialDeliveryPending)return;
   registration.waiting.postMessage({type:'ACTIVATE_UPDATE'});
 }
 function watchWorker(worker){
@@ -19,7 +21,7 @@ async function checkAppUpdate(manual=false){
   if(!navigator.onLine){if(manual)$('updateStatus').textContent='Offline. Your saved trails are safe; updates will retry online.';return;}
   if(!registration){if(manual)$('updateStatus').textContent='App updates are unavailable in this browser.';return;}
   updateChecking=true;
-  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 11).';}
+  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 12).';}
   catch{if(manual)$('updateStatus').textContent='Could not check now. Your saved trails are unchanged; updates will retry.';}
   finally{updateChecking=false;}
 }
@@ -48,8 +50,6 @@ function status(s){$('status').textContent=s;}
 function settingsStatus(s){$('settingsStatus').textContent=s;}
 // Capture and remove the fragment before any asynchronous work. Fragments are
 // not sent in HTTP requests; review contents are never committed to GitHub.
-const pendingImports=[];
-let importingLink=null,storageReady=false;
 function captureImportLink(hash=location.hash){
   if(!hash.startsWith('#import='))return;
   const raw=hash.slice(8);if(location.hash===hash)history.replaceState(null,'',location.pathname+location.search);
@@ -76,7 +76,7 @@ function processImportLinks(){
   if(importingLink)return importingLink;
   importingLink=Promise.resolve().then(async()=>{
     try{while(pendingImports.length){try{await importLink();}catch(e){status('Import failed: '+e.message);}}}
-    finally{importingLink=null;}
+    finally{importingLink=null;activateReadyUpdate();}
   });
   return importingLink;
 }
@@ -115,7 +115,13 @@ $('githubForm').onsubmit=async e=>{e.preventDefault();try{const old=await Trails
 $('disconnectBtn').onclick=async()=>{await Trails.remove('settings','github');$('token').value='';settingsStatus('GitHub connection removed from this device.');};
 $('publicKeyBtn').onclick=async()=>{try{const k=await Trails.keys();download('delivery-key.json',{type:'hiking-trails-public-key',version:1,publicKey:k.publicKey});settingsStatus('Public key exported. Commit only delivery-key.json to GitHub.');}catch(e){settingsStatus(e.message);}};
 $('deliveryBtn').onclick=()=>$('deliveryFile').click();$('deliveryFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(f.size>2000000)throw Error('Delivery is too large.');const text=await f.text(),hash=Trails.b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));const n=await Trails.ingest(await Trails.decryptDelivery(JSON.parse(text)),'file:'+hash);await reload();settingsStatus(`${n} trails imported locally. The selected file stays in your Files app until you delete it.`);}catch(e){settingsStatus('Import failed: '+e.message);}finally{e.target.value='';}};
-async function sync(){if(syncing)return;syncing=true;$('syncBtn').disabled=true;status('Checking encrypted deliveries…');try{let result;const worker=registration?.active;if(worker){const channel=new MessageChannel();result=await new Promise((res,rej)=>{const timer=setTimeout(()=>rej(Error('Delivery check is still running. Reopen the app or check again.')),90000);channel.port1.onmessage=e=>{clearTimeout(timer);e.data.error?rej(Error(e.data.error)):res(e.data.result);};worker.postMessage({type:'SYNC_INBOX'},[channel.port2]);});}else result=await Trails.syncInbox();status(result.message+(result.errors?.length?'\n'+result.errors.join('\n'):''));await reload();if(result.errors?.length)await registration?.sync?.register('hiking-inbox').catch(()=>{});}catch(e){status(e.message);await registration?.sync?.register('hiking-inbox').catch(()=>{});}finally{syncing=false;$('syncBtn').disabled=false;}}
+async function sync(){if(syncing)return;syncing=true;$('syncBtn').disabled=true;status('Checking encrypted deliveries…');try{let result;const worker=registration?.active;if(worker){const channel=new MessageChannel();result=await new Promise((res,rej)=>{const timer=setTimeout(()=>rej(Error('Delivery check is still running. Reopen the app or check again.')),90000);channel.port1.onmessage=e=>{clearTimeout(timer);e.data.error?rej(Error(e.data.error)):res(e.data.result);};worker.postMessage({type:'SYNC_INBOX'},[channel.port2]);});}else result=await Trails.syncInbox();status(result.message+(result.errors?.length?'\n'+result.errors.join('\n'):''));await reload();if(result.errors?.length)await registration?.sync?.register('hiking-inbox').catch(()=>{});}catch(e){status(e.message);await registration?.sync?.register('hiking-inbox').catch(()=>{});}finally{syncing=false;$('syncBtn').disabled=false;activateReadyUpdate();}}
+async function checkInitialDeliveries(){
+  initialDeliveryPending=true;
+  try{if((await Trails.get('settings','github'))?.token)await sync();}
+  catch(e){status('Could not check deliveries: '+e.message);}
+  finally{initialDeliveryPending=false;activateReadyUpdate();}
+}
 $('syncBtn').onclick=sync;
 function online(){ $('onlineStatus').textContent=navigator.onLine?'Online':'Offline';if(!navigator.onLine)status('Offline. Your saved reviews are available; maps and delivery need internet.');}
 window.addEventListener('online',()=>{online();sync();checkAppUpdate();});window.addEventListener('offline',online);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();checkAppUpdate();}});
@@ -126,6 +132,7 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installProm
   storageReady=true;online();
   // Local imports need a healthy journal, not a completed worker registration.
   await processImportLinks();
+  const initialDelivery=checkInitialDeliveries();
   if('serviceWorker'in navigator){
     try{
       registration=await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'});
@@ -139,6 +146,5 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installProm
   checkAppUpdate();
   setInterval(()=>{if(!document.hidden)checkAppUpdate();},30*60*1000);
   await processImportLinks();
-  try{if((await Trails.get('settings','github'))?.token)await sync();}
-  catch(e){status('Could not check deliveries: '+e.message);}
+  await initialDelivery;
 })();

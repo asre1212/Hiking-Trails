@@ -35,7 +35,7 @@
     async function unpack(item){
       if(!item||item.format!==format||item.version!==version||item.app!==id||typeof item.savedAt!=='string'||!Number.isSafeInteger(item.seq)||item.seq<1)throw Error('Not an Auto Backup for '+name+'.');
       // Verify the exact stored payload before the adapter normalizes it.
-      if(typeof item.digest!=='string'||!/^[0-9a-f]{64}$/.test(item.digest)||await digest(item.data)!==item.digest)throw Error('Backup verification failed. No data was restored or overwritten.');
+      if(typeof item.digest!=='string'||!/^[0-9a-f]{64}$/.test(item.digest)||await digest(item.data)!==item.digest)throw Error('Backup verification failed. That copy was not used.');
       return validate(item.data);
     }
     async function digest(data){
@@ -126,6 +126,7 @@
         if(!w.confirm('Restore '+name+' from this file? It may replace the data this backup covers.'))return;
         const ok=await apply(data);if(ok===false)throw Error('Restore did not complete successfully.');
         issue='Backup restored.';await capture();
+        if(issue!=='Backup restored.')issue='Backup restored. '+issue;
       }catch(e){issue=e.message||'Could not restore this file.';}
       await render();
     }

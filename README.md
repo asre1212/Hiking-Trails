@@ -88,3 +88,9 @@ Run `node --test tests/workflows.test.mjs` with the Playwright/Chromium paths ab
 A selected valid Auto Backup file does not require its old folder to be connected. Automatic writes still go only to an explicitly selected external folder. Link imports wait for the first successful local journal read and can proceed before service-worker registration finishes; a failed batch can be retried by reopening its link without discarding the next queued batch.
 
 Run `node --test tests/startup-order.test.mjs` with the same browser paths for local delayed-startup, pending-worker, import ordering and retry fixtures. Cross-document visibility and modal focus probes are included in the normal workflow tests; headless focus behavior is not physical-device or screen-reader certification.
+
+The initial connected-inbox check starts after local journal readiness without waiting for service-worker registration. It uses the same local ingestion and receipt checks when no active worker is available. Waiting app updates defer activation until open forms, link imports and delivery checks finish. A failed inbox cleanup can retry without recreating a locally edited or deleted review whose receipt is already saved.
+
+A confirmed manual Auto Backup restore keeps its success message visible if refreshing the selected automatic-backup folder subsequently fails. The folder warning remains visible separately from the completed restore outcome; that warning does not undo the restored journal.
+
+Run `node --test tests/inbox-startup.test.mjs` with the browser paths above for intercepted synthetic connected-inbox checks, save-before-cleanup, deduplication/retry, draft preservation and deferred update activation. Its bounded poll explicitly awaits each browser evaluation, including asynchronous database predicates.

@@ -51,3 +51,9 @@ test('external folder writer keeps two verified distinct slots and stores permis
   const before=[...files.entries()],reads=f.state().reads;allowed=false;assert.equal(await f.helper.capture(),false);assert.equal(f.state().reads,reads);assert.deepEqual([...files.entries()],before);
  }finally{f.close();}
 });
+
+test('manual restore keeps its success visible when selected-folder metadata is unavailable',async()=>{
+ const directory={name:'Synthetic disconnected folder',queryPermission:async()=> 'granted',getFileHandle:async()=>{throw Error('Synthetic folder metadata unavailable');}},configuration={handle:directory,token:'synthetic-folder-token',enabled:true};
+ const storage={open(){const request={};queueMicrotask(()=>{request.result={close(){},transaction(){const tx={objectStore:()=>({get:()=>({result:configuration})})};queueMicrotask(()=>tx.oncomplete());return tx;}};request.onsuccess();});return request;}};
+ const f=await fixture({directory,storage});try{await f.restore(await envelope());assert.equal(f.state().applied,1);const status=f.w.document.querySelector('[role=status]').textContent;assert.match(status,/Backup restored\./);assert.match(status,/Synthetic folder metadata unavailable/);}finally{f.close();}
+});
