@@ -21,7 +21,7 @@ async function checkAppUpdate(manual=false){
   if(!navigator.onLine){if(manual)$('updateStatus').textContent='Offline. Your saved trails are safe; updates will retry online.';return;}
   if(!registration){if(manual)$('updateStatus').textContent='App updates are unavailable in this browser.';return;}
   updateChecking=true;
-  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 15).';}
+  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 16).';}
   catch{if(manual)$('updateStatus').textContent='Could not check now. Your saved trails are unchanged; updates will retry.';}
   finally{updateChecking=false;}
 }
@@ -140,7 +140,7 @@ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installProm
       watchWorker(registration.installing);activateReadyUpdate();
       // First installation can fail while local storage remains usable. Imports
       // and deliveries already have an IndexedDB fallback; never wait for ready.
-      navigator.serviceWorker.addEventListener('message',async e=>{if(e.data?.type==='SYNC_RESULT'){await reload();if(!syncing)status(e.data.result.message);}});
+      navigator.serviceWorker.addEventListener('message',async e=>{if(e.data?.type==='SYNC_RESULT'){await reload();if(!syncing)status(e.data.result.message+(e.data.result.errors?.length?'\n'+e.data.result.errors.join('\n'):''));}});
     }catch{const message='Offline cache unavailable in this browser. Local reviews still save.';$('updateStatus').textContent=message;if(!$('status').textContent)status(message);}
   }
   checkAppUpdate();
