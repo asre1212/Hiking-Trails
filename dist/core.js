@@ -79,12 +79,21 @@ globalThis.Trails = (() => {
   async function pairInbox(config,replace=false){
     if(!/^[\w.-]+\/[\w.-]+$/.test(config.repo)||!config.branch||config.branch.length>100||!config.token)throw Error('Enter a valid repository, branch and token.');
     const publicKey=(await keys()).publicKey,url=`https://api.github.com/repos/${config.repo}/contents/delivery-key.json`,headers={Authorization:`Bearer ${config.token}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
-    const existing=await fetch(url+'?ref='+encodeURIComponent(config.branch),{cache:'no-store',headers});let sha;
-    if(existing.ok){const file=await existing.json();sha=file.sha;let other;try{other=JSON.parse(dec.decode(un64(file.content.replace(/\s/g,''))));}catch{throw Error('Existing delivery-key.json is invalid. Review it before pairing.');}
+    // Keep the deadline active while reading the GET body; PUT needs only status.
+    const request=async(target,options={},readBody=false)=>{
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+      try{
+        const response=await fetch(target,{cache:'no-store',headers,...options,signal:controller.signal});
+        return {response,data:readBody&&response.ok?await response.json():undefined};
+      }catch(e){if(controller.signal.aborted)throw Error('Pairing request timed out. Check the connection and try again.');throw e;}
+      finally{clearTimeout(timer);}
+    };
+    const {response:existing,data:file}=await request(url+'?ref='+encodeURIComponent(config.branch),{},true);let sha;
+    if(existing.ok){sha=file.sha;let other;try{other=JSON.parse(dec.decode(un64(file.content.replace(/\s/g,''))));}catch{throw Error('Existing delivery-key.json is invalid. Review it before pairing.');}
       if(other.publicKey?.n!==publicKey.n||other.publicKey?.e!==publicKey.e){if(!replace){const e=Error('A different receiving device is paired.');e.code='OTHER_DEVICE';throw e;}}
     }else if(existing.status!==404)throw Error(`GitHub ${existing.status}. Check the token and repository access.`);
     const content=b64(enc.encode(JSON.stringify({type:'hiking-trails-public-key',version:1,publicKey},null,2)+'\n'));
-    const result=await fetch(url,{method:'PUT',cache:'no-store',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({message:'Pair hiking delivery public key',content,branch:config.branch,...(sha?{sha}:{})})});
+    const {response:result}=await request(url,{method:'PUT',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({message:'Pair hiking delivery public key',content,branch:config.branch,...(sha?{sha}:{})})});
     if(!result.ok)throw Error(`GitHub ${result.status}. Pairing needs Contents: Read and write on this repository; protected branches may block it.`);
     return {paired:true};
   }
