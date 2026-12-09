@@ -1,13 +1,15 @@
 /* All review data remains in this origin's IndexedDB on the user's device. */
 const $=id=>document.getElementById(id),escapeHTML=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-let trails=[],view='list',registration,installPrompt,syncing=false;
+let trails=[],view='list',registration,installPrompt,syncing=false,initialDeliveryPending=false;
+const pendingImports=[];
+let importingLink=null,storageReady=false;
 // Only the static shell changes; IndexedDB is never reset by an update.
 let updatePending=false,updateReloading=false,updateChecking=false;
 function activateReadyUpdate(){
   if(!registration?.waiting)return;
   updatePending=true;
-  $('updateStatus').textContent='Update ready. It will apply after you close open forms.';
-  if(document.querySelector('dialog[open]'))return;
+  $('updateStatus').textContent='Update ready. It will apply after open forms, imports and delivery checks finish.';
+  if(document.querySelector('dialog[open]')||importingLink||pendingImports.length||syncing||initialDeliveryPending)return;
   registration.waiting.postMessage({type:'ACTIVATE_UPDATE'});
 }
 function watchWorker(worker){
@@ -19,7 +21,7 @@ async function checkAppUpdate(manual=false){
   if(!navigator.onLine){if(manual)$('updateStatus').textContent='Offline. Your saved trails are safe; updates will retry online.';return;}
   if(!registration){if(manual)$('updateStatus').textContent='App updates are unavailable in this browser.';return;}
   updateChecking=true;
-  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 5).';}
+  try{if(manual)$('updateStatus').textContent='Checking for app updates…';await registration.update();activateReadyUpdate();if(manual&&!registration.waiting&&!registration.installing)$('updateStatus').textContent='App is up to date (version 18).';}
   catch{if(manual)$('updateStatus').textContent='Could not check now. Your saved trails are unchanged; updates will retry.';}
   finally{updateChecking=false;}
 }
@@ -41,22 +43,24 @@ const autoBackup=window.AutoBackup.create({
   if(new Set(records.map(t=>t.id)).size!==records.length)throw Error('Duplicate trail IDs in recovery copy.');
   return {trails:records};
  },
- apply:async raw=>{await Trails.restoreLocalTrails(raw.trails);await reload();return true;}
+ apply:async raw=>{await Trails.restoreLocalTrails(raw.trails);try{await reload();}catch(e){status('Trails restored. Could not refresh the view: '+e.message+' Reload the app.');}return true;}
 });
 $('autoBackupBtn').onclick=()=>autoBackup.open();
 function status(s){$('status').textContent=s;}
 function settingsStatus(s){$('settingsStatus').textContent=s;}
+function deliveryMessage(result){return result.message+(result.errors?.length?'\n'+result.errors.join('\n'):'');}
 // Capture and remove the fragment before any asynchronous work. Fragments are
 // not sent in HTTP requests; review contents are never committed to GitHub.
-let pendingImport;
-if(location.hash.startsWith('#import=')){
-  const raw=location.hash.slice(8);history.replaceState(null,'',location.pathname+location.search);
-  try{if(raw.length>100000)throw Error('Import link too large.');pendingImport=JSON.parse(new TextDecoder().decode(Trails.un64(raw.replace(/-/g,'+').replace(/_/g,'/'))));}catch{status('Invalid trail import link.');}
+function captureImportLink(hash=location.hash){
+  if(!hash.startsWith('#import='))return;
+  const raw=hash.slice(8);if(location.hash===hash)history.replaceState(null,'',location.pathname+location.search);
+  try{if(raw.length>100000)throw Error('Import link too large.');pendingImports.push(JSON.parse(new TextDecoder().decode(Trails.un64(raw.replace(/-/g,'+').replace(/_/g,'/')))));}catch{status('Invalid trail import link.');}
 }
+captureImportLink();
 async function importLink(){
-  if(!pendingImport)return;
-  const payload=pendingImport;pendingImport=null;
-  if(![1,2].includes(payload.version)||!Array.isArray(payload.trails)||!payload.trails.length||payload.trails.length>100)throw Error('Invalid trail import link.');
+  if(!pendingImports.length)return;
+  const payload=pendingImports.shift();
+  if(!payload||![1,2].includes(payload.version)||!Array.isArray(payload.trails)||!payload.trails.length||payload.trails.length>100)throw Error('Invalid trail import link.');
   const checked=payload.trails.map(Trails.validate);
   if(!confirm('Save these reviews on this device?\n\n'+checked.map(t=>`${t.city}: ${t.name} · ${t.status==='want-to-go'?'Want to go':t.rating+'/5'}`).join('\n')))return;
   const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(payload)));
@@ -66,6 +70,18 @@ async function importLink(){
   }else count=await Trails.ingest(payload,receiptId);
   await reload();status(count?`${count} reviews saved on this device.`:'These reviews were already imported on this device.');
 }
+// Reopening a link in this document must use the same confirmation and receipt
+// path as startup. Serialize links without resetting an open editor's draft.
+function processImportLinks(){
+  if(!storageReady)return Promise.resolve();
+  if(importingLink)return importingLink;
+  importingLink=Promise.resolve().then(async()=>{
+    try{while(pendingImports.length){try{await importLink();}catch(e){status('Import failed: '+e.message);}}}
+    finally{importingLink=null;activateReadyUpdate();}
+  });
+  return importingLink;
+}
+window.addEventListener('hashchange',e=>{captureImportLink(e.newURL?new URL(e.newURL).hash:location.hash);processImportLinks();});
 function direction(t){const dest=t.lat!==null?`${t.lat},${t.lon}`:[t.address||t.name,t.city].join(', ');return 'https://maps.apple.com/?daddr='+encodeURIComponent(dest)+'&dirflg=d';}
 function card(t){const el=document.createElement('article');el.className='card';el.innerHTML=`<div class="card-top"><span class="badge ${escapeHTML(t.difficulty)}">${escapeHTML(t.difficulty||'Not specified')}</span><span class="rating">${t.status==='want-to-go'?'Want to go':'★ '+String(t.rating)+' <small>/ 5</small>'}</span></div><h3>${escapeHTML(t.name)}</h3><div class="meta">${escapeHTML(t.city)}${t.distance!==null?' · '+escapeHTML(t.distance)+' mi':''}${t.lat===null?' · No map pin':''}</div><p>${escapeHTML(t.description)}</p><div class="card-bottom"><a href="${direction(t)}" target="_blank" rel="noopener">Get directions ↗</a><button class="quiet">Edit notes</button></div>`;el.querySelector('button').onclick=()=>edit(t);return el;}
 function filtered(){const query=$('search').value.trim().toLowerCase(),city=$('cityFilter').value,stage=$('statusFilter').value;return trails.filter(t=>(!stage||(t.status||'visited')===stage)&&(!city||t.city===city)&&(!query||[t.name,t.city,t.description,t.address].join(' ').toLowerCase().includes(query))).sort((a,b)=>$('sort').value==='rating'?(b.rating??-1)-(a.rating??-1):$('sort').value==='name'?a.name.localeCompare(b.name):b.updatedAt.localeCompare(a.updatedAt));}
@@ -83,8 +99,8 @@ $('trailStatus').onchange=updateRating;
 for(const b of document.querySelectorAll('[data-close]'))b.onclick=()=>$(b.dataset.close).close();
 $('addBtn').onclick=()=>edit();$('listBtn').onclick=()=>{view='list';render();};$('mapBtn').onclick=()=>{view='map';render();};for(const id of ['search','cityFilter','statusFilter','sort'])$(id).addEventListener(id==='search'?'input':'change',render);
 $('zoomIn').onclick=()=>map.changeZoom(1);$('zoomOut').onclick=()=>map.changeZoom(-1);$('fitMap').onclick=()=>map.fit();
-$('trailForm').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;try{const t=Trails.validate({id:$('trailId').value,name:$('trailName').value,city:$('trailCity').value,rating:$('rating').value,status:$('trailStatus').value,difficulty:$('difficulty').value,description:$('description').value,distance:$('distance').value,address:$('address').value,lat:$('lat').value,lon:$('lon').value});await Trails.write('trails',[t]);$('editor').close();await reload();status('Trail saved on this device.');}catch(err){$('formError').textContent=err.message;}finally{b.disabled=false;}};
-$('deleteBtn').onclick=async()=>{if(!confirm('Delete this trail from this device?'))return;try{await Trails.remove('trails',$('trailId').value);$('editor').close();await reload();status('Trail deleted.');}catch(e){$('formError').textContent=e.message;}};
+$('trailForm').onsubmit=async e=>{e.preventDefault();const b=e.submitter;b.disabled=true;let saved=false;try{const t=Trails.validate({id:$('trailId').value,name:$('trailName').value,city:$('trailCity').value,rating:$('rating').value,status:$('trailStatus').value,difficulty:$('difficulty').value,description:$('description').value,distance:$('distance').value,address:$('address').value,lat:$('lat').value,lon:$('lon').value});await Trails.write('trails',[t]);saved=true;$('editor').close();await reload();status('Trail saved on this device.');}catch(err){if(saved)status('Trail saved on this device. Could not refresh the view: '+err.message+' Reload the app.');else $('formError').textContent=err.message;}finally{b.disabled=false;}};
+$('deleteBtn').onclick=async()=>{if(!confirm('Delete this trail from this device?'))return;let deleted=false;try{await Trails.remove('trails',$('trailId').value);deleted=true;$('editor').close();await reload();status('Trail deleted.');}catch(e){if(deleted)status('Trail deleted. Could not refresh the view: '+e.message+' Reload the app.');else $('formError').textContent=e.message;}};
 let lastGeocode=0;
 $('locateBtn').onclick=async()=>{const b=$('locateBtn');if(Date.now()-lastGeocode<1500)return;lastGeocode=Date.now();b.disabled=true;$('geocodeResults').textContent='Searching…';try{const query=[$('address').value||$('trailName').value,$('trailCity').value].filter(Boolean).join(', ');if(!query)throw Error('Enter a trail name and city first.');const r=await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=4&q='+encodeURIComponent(query),{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw Error('Search unavailable. Add coordinates manually.');const data=await r.json();$('geocodeResults').replaceChildren();if(!data.length)$('geocodeResults').textContent='No results. Try a more specific trailhead address, or enter coordinates.';for(const p of data){const btn=document.createElement('button');btn.type='button';btn.className='geocode-option';btn.textContent=p.display_name;btn.onclick=()=>{$('lat').value=p.lat;$('lon').value=p.lon;$('geocodeResults').textContent='Pin selected. Confirm this is the correct trailhead before saving.';};$('geocodeResults').append(btn);}}catch(e){$('geocodeResults').textContent=e.message;}finally{b.disabled=false;}};
 function download(name,data){const url=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'})),a=document.createElement('a');a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),10000);}
@@ -95,14 +111,41 @@ let preparedBackup;
 $('saveBackupBtn').onclick=async()=>{if(!preparedBackup)return;try{const file=preparedBackup;if(navigator.canShare?.({files:[file]})){await navigator.share({files:[file],title:'Hiking Trails encrypted backup'});settingsStatus('Backup shared. Confirm it is saved in Files and keep your password.');}else{const url=URL.createObjectURL(file),a=document.createElement('a');a.href=url;a.download=file.name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),300000);settingsStatus('Backup download requested. Confirm the file is saved and keep your password.');}await Trails.write('settings',[{id:'lastBackup',at:new Date().toISOString()}]);await updateStorage();}catch(e){settingsStatus(e.name==='AbortError'?'Save cancelled. Your prepared backup is still ready; tap Save / share again.':'Could not save: '+e.message);}};
 $('backupBtn').onclick=async()=>{const b=$('backupBtn');b.disabled=true;try{const data=await Trails.backup($('backupPassword').value);preparedBackup=new File([JSON.stringify(data,null,2)],`hiking-trails-${new Date().toISOString().slice(0,10)}.json`,{type:'application/json'});$('saveBackupBtn').hidden=false;$('backupPassword').value='';settingsStatus('Encrypted backup ready. Tap Save / share backup file, then choose Save to Files. Keep your password.');await updateStorage();}catch(e){settingsStatus(e.message);}finally{b.disabled=false;}};
 $('restoreBtn').onclick=()=>$('backupFile').click();
-$('backupFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(f.size>30000000)throw Error('Backup is too large.');if(!$('backupPassword').value)throw Error('Enter the backup password before importing.');if(!confirm('Merge backup trails by ID and restore its delivery identity? Matching trail IDs are replaced. Reconnect GitHub afterward.'))return;const n=await Trails.restore(JSON.parse(await f.text()),$('backupPassword').value);$('backupPassword').value='';await Trails.remove('settings','github');$('token').value='';await reload();settingsStatus(`${n} trails restored. Reconnect GitHub on this phone; disconnect it on your old phone.`);}catch(e){settingsStatus(e.message);}finally{e.target.value='';}};
+$('backupFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;let restoredCount;try{if(f.size>30000000)throw Error('Backup is too large.');if(!$('backupPassword').value)throw Error('Enter the backup password before importing.');if(!confirm('Merge backup trails by ID and restore its delivery identity? Matching trail IDs are replaced. Reconnect GitHub afterward.'))return;const n=await Trails.restore(JSON.parse(await f.text()),$('backupPassword').value);restoredCount=n;$('backupPassword').value='';await Trails.remove('settings','github');$('token').value='';await reload();settingsStatus(`${n} trails restored. Reconnect GitHub on this phone; disconnect it on your old phone.`);}catch(e){settingsStatus(restoredCount===undefined?e.message:`${restoredCount} trails restored. Follow-up could not complete: ${e.message}. Reload the app and check the GitHub connection.`);}finally{e.target.value='';}};
 $('githubForm').onsubmit=async e=>{e.preventDefault();try{const old=await Trails.get('settings','github'),token=$('token').value.trim()||old?.token;if(!token)throw Error('Enter a fine-grained token scoped to this repository.');const config={id:'github',repo:$('repo').value.trim(),branch:$('branch').value.trim(),token};settingsStatus('Pairing this device with GitHub…');try{await Trails.pairInbox(config);}catch(err){if(err.code!=='OTHER_DEVICE')throw err;if(!confirm('Another device is paired. Replace its public key with this device? Disconnect the old phone first. Existing queued deliveries for the old key will not decrypt here.'))return;await Trails.pairInbox(config,true);}await Trails.write('settings',[config]);$('token').value='';settingsStatus('Device paired. Checking encrypted deliveries…');await sync();settingsStatus($('status').textContent);}catch(e){settingsStatus(e.message);}};
 $('disconnectBtn').onclick=async()=>{await Trails.remove('settings','github');$('token').value='';settingsStatus('GitHub connection removed from this device.');};
 $('publicKeyBtn').onclick=async()=>{try{const k=await Trails.keys();download('delivery-key.json',{type:'hiking-trails-public-key',version:1,publicKey:k.publicKey});settingsStatus('Public key exported. Commit only delivery-key.json to GitHub.');}catch(e){settingsStatus(e.message);}};
 $('deliveryBtn').onclick=()=>$('deliveryFile').click();$('deliveryFile').onchange=async e=>{const f=e.target.files[0];if(!f)return;try{if(f.size>2000000)throw Error('Delivery is too large.');const text=await f.text(),hash=Trails.b64(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(text)));const n=await Trails.ingest(await Trails.decryptDelivery(JSON.parse(text)),'file:'+hash);await reload();settingsStatus(`${n} trails imported locally. The selected file stays in your Files app until you delete it.`);}catch(e){settingsStatus('Import failed: '+e.message);}finally{e.target.value='';}};
-async function sync(){if(syncing)return;syncing=true;$('syncBtn').disabled=true;status('Checking encrypted deliveries…');try{let result;const worker=registration?.active;if(worker){const channel=new MessageChannel();result=await new Promise((res,rej)=>{const timer=setTimeout(()=>rej(Error('Delivery check is still running. Reopen the app or check again.')),90000);channel.port1.onmessage=e=>{clearTimeout(timer);e.data.error?rej(Error(e.data.error)):res(e.data.result);};worker.postMessage({type:'SYNC_INBOX'},[channel.port2]);});}else result=await Trails.syncInbox();status(result.message+(result.errors?.length?'\n'+result.errors.join('\n'):''));await reload();if(result.errors?.length)await registration?.sync?.register('hiking-inbox').catch(()=>{});}catch(e){status(e.message);await registration?.sync?.register('hiking-inbox').catch(()=>{});}finally{syncing=false;$('syncBtn').disabled=false;}}
+async function sync(){if(syncing)return;syncing=true;$('syncBtn').disabled=true;status('Checking encrypted deliveries…');try{let result;const worker=registration?.active;if(worker){const channel=new MessageChannel();result=await new Promise((res,rej)=>{const timer=setTimeout(()=>rej(Error('Delivery check is still running. Reopen the app or check again.')),90000);channel.port1.onmessage=e=>{clearTimeout(timer);e.data.error?rej(Error(e.data.error)):res(e.data.result);};worker.postMessage({type:'SYNC_INBOX'},[channel.port2]);});}else result=await Trails.syncInbox();status(deliveryMessage(result));await reload();if(result.errors?.length)await registration?.sync?.register('hiking-inbox').catch(()=>{});}catch(e){status(e.message);await registration?.sync?.register('hiking-inbox').catch(()=>{});}finally{syncing=false;$('syncBtn').disabled=false;activateReadyUpdate();}}
+async function checkInitialDeliveries(){
+  initialDeliveryPending=true;
+  try{if((await Trails.get('settings','github'))?.token)await sync();}
+  catch(e){status('Could not check deliveries: '+e.message);}
+  finally{initialDeliveryPending=false;activateReadyUpdate();}
+}
 $('syncBtn').onclick=sync;
 function online(){ $('onlineStatus').textContent=navigator.onLine?'Online':'Offline';if(!navigator.onLine)status('Offline. Your saved reviews are available; maps and delivery need internet.');}
 window.addEventListener('online',()=>{online();sync();checkAppUpdate();});window.addEventListener('offline',online);document.addEventListener('visibilitychange',()=>{if(!document.hidden){sync();checkAppUpdate();}});
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();installPrompt=e;$('installBtn').hidden=false;});$('installBtn').onclick=async()=>{if(installPrompt){await installPrompt.prompt();installPrompt=null;$('installBtn').hidden=true;}};
-(async()=>{try{await reload();online();if('serviceWorker'in navigator){try{registration=await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'});registration.addEventListener('updatefound',()=>watchWorker(registration.installing));watchWorker(registration.installing);activateReadyUpdate();const installing=registration.installing;if(installing&&!navigator.serviceWorker.controller&&installing.state!=='activated')await new Promise(resolve=>{installing.addEventListener('statechange',()=>{if(['activated','redundant'].includes(installing.state))resolve();});});registration=await navigator.serviceWorker.ready;navigator.serviceWorker.addEventListener('message',async e=>{if(e.data?.type==='SYNC_RESULT'){await reload();if(!syncing)status(e.data.result.message);}});}catch{status('Offline cache unavailable in this browser. Local reviews still save.');}}await checkAppUpdate();setInterval(()=>{if(!document.hidden)checkAppUpdate();},30*60*1000);await importLink();if((await Trails.get('settings','github'))?.token)await sync();}catch(e){status('Local storage could not open. Enable website storage and reload. '+e.message);$('addBtn').disabled=true;}})();
+(async()=>{
+  try{await reload();}
+  catch(e){status('Local storage could not open. Enable website storage and reload. '+e.message);$('addBtn').disabled=true;return;}
+  storageReady=true;online();
+  // Local imports need a healthy journal, not a completed worker registration.
+  await processImportLinks();
+  const initialDelivery=checkInitialDeliveries();
+  if('serviceWorker'in navigator){
+    try{
+      registration=await navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'});
+      registration.addEventListener('updatefound',()=>watchWorker(registration.installing));
+      watchWorker(registration.installing);activateReadyUpdate();
+      // First installation can fail while local storage remains usable. Imports
+      // and deliveries already have an IndexedDB fallback; never wait for ready.
+      navigator.serviceWorker.addEventListener('message',async e=>{if(e.data?.type==='SYNC_RESULT'){try{await reload();if(!syncing)status(deliveryMessage(e.data.result));}catch(error){if(!syncing)status(deliveryMessage(e.data.result)+'\nCould not refresh the view: '+error.message+' Reload the app.');}}});
+    }catch{const message='Offline cache unavailable in this browser. Local reviews still save.';$('updateStatus').textContent=message;if(!$('status').textContent)status(message);}
+  }
+  checkAppUpdate();
+  setInterval(()=>{if(!document.hidden)checkAppUpdate();},30*60*1000);
+  await processImportLinks();
+  await initialDelivery;
+})();

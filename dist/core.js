@@ -13,8 +13,8 @@ globalThis.Trails = (() => {
   }
   async function all(store) { const d=await db(); return new Promise((res,rej)=>{const r=d.transaction(store).objectStore(store).getAll();r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error);}); }
   async function get(store,id) { return (await all(store)).find(x=>x.id===id); }
-  async function write(store,items) { const d=await db(); return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');for(const x of items)t.objectStore(store).put(x);t.oncomplete=res;t.onabort=()=>rej(t.error);t.onerror=()=>{};}); }
-  async function remove(store,id) { const d=await db();return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');t.objectStore(store).delete(id);t.oncomplete=res;t.onabort=()=>rej(t.error);}); }
+  async function write(store,items) { const d=await db(); return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');for(const x of items)t.objectStore(store).put(x);t.oncomplete=res;t.onabort=()=>rej(t.error||Error('Save did not complete. Try again.'));t.onerror=()=>{};}); }
+  async function remove(store,id) { const d=await db();return new Promise((res,rej)=>{const t=d.transaction(store,'readwrite');t.objectStore(store).delete(id);t.oncomplete=res;t.onabort=()=>rej(t.error||Error('Delete did not complete. Try again.'));}); }
   async function restoreLocalTrails(trails){
     const d=await db();return new Promise((res,rej)=>{
       const t=d.transaction('trails','readwrite'),s=t.objectStore('trails');
@@ -54,7 +54,7 @@ globalThis.Trails = (() => {
     return new Promise((res,rej)=>{
       const t=d.transaction(['trails','receipts'],'readwrite'),receipts=t.objectStore('receipts'),r=receipts.get(receiptId);let count=0;
       r.onsuccess=()=>{ if(r.result)return;for(const trail of trails)t.objectStore('trails').put(trail);receipts.put({id:receiptId,at:new Date().toISOString()});count=trails.length; };
-      t.oncomplete=()=>res(count);t.onabort=()=>rej(t.error);t.onerror=()=>{};
+      t.oncomplete=()=>res(count);t.onabort=()=>rej(t.error||Error('Import did not complete. Try again.'));t.onerror=()=>{};
     });
   }
   async function passwordKey(password,salt,usages) {
@@ -73,18 +73,27 @@ globalThis.Trails = (() => {
     if(p.type!=='hiking-trails-backup'||![1,2].includes(p.version)||!Array.isArray(p.trails)||p.trails.length>50000||!Array.isArray(p.receipts)||!p.keys?.privateKey)throw Error('Invalid backup contents.');
     const records=p.trails.map(validate);
     await crypto.subtle.importKey('jwk',p.keys.privateKey,{name:'RSA-OAEP',hash:'SHA-256'},false,['decrypt']);
-    const d=await db();await new Promise((res,rej)=>{const t=d.transaction(['trails','settings','receipts'],'readwrite');for(const x of records)t.objectStore('trails').put(x);t.objectStore('settings').put({...p.keys,id:'keys'});for(const x of p.receipts)if(typeof x.id==='string')t.objectStore('receipts').put({id:x.id,at:x.at});t.oncomplete=res;t.onabort=()=>rej(t.error);t.onerror=()=>{};});return records.length;
+    const d=await db();await new Promise((res,rej)=>{const t=d.transaction(['trails','settings','receipts'],'readwrite');for(const x of records)t.objectStore('trails').put(x);t.objectStore('settings').put({...p.keys,id:'keys'});for(const x of p.receipts)if(typeof x.id==='string')t.objectStore('receipts').put({id:x.id,at:x.at});t.oncomplete=res;t.onabort=()=>rej(t.error||Error('Backup restore did not complete.'));t.onerror=()=>{};});return records.length;
   }
   let syncing;
   async function pairInbox(config,replace=false){
     if(!/^[\w.-]+\/[\w.-]+$/.test(config.repo)||!config.branch||config.branch.length>100||!config.token)throw Error('Enter a valid repository, branch and token.');
     const publicKey=(await keys()).publicKey,url=`https://api.github.com/repos/${config.repo}/contents/delivery-key.json`,headers={Authorization:`Bearer ${config.token}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
-    const existing=await fetch(url+'?ref='+encodeURIComponent(config.branch),{cache:'no-store',headers});let sha;
-    if(existing.ok){const file=await existing.json();sha=file.sha;let other;try{other=JSON.parse(dec.decode(un64(file.content.replace(/\s/g,''))));}catch{throw Error('Existing delivery-key.json is invalid. Review it before pairing.');}
+    // Keep the deadline active while reading the GET body; PUT needs only status.
+    const request=async(target,options={},readBody=false)=>{
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+      try{
+        const response=await fetch(target,{cache:'no-store',headers,...options,signal:controller.signal});
+        return {response,data:readBody&&response.ok?await response.json():undefined};
+      }catch(e){if(controller.signal.aborted)throw Error('Pairing request timed out. Check the connection and try again.');throw e;}
+      finally{clearTimeout(timer);}
+    };
+    const {response:existing,data:file}=await request(url+'?ref='+encodeURIComponent(config.branch),{},true);let sha;
+    if(existing.ok){sha=file.sha;let other;try{other=JSON.parse(dec.decode(un64(file.content.replace(/\s/g,''))));}catch{throw Error('Existing delivery-key.json is invalid. Review it before pairing.');}
       if(other.publicKey?.n!==publicKey.n||other.publicKey?.e!==publicKey.e){if(!replace){const e=Error('A different receiving device is paired.');e.code='OTHER_DEVICE';throw e;}}
     }else if(existing.status!==404)throw Error(`GitHub ${existing.status}. Check the token and repository access.`);
     const content=b64(enc.encode(JSON.stringify({type:'hiking-trails-public-key',version:1,publicKey},null,2)+'\n'));
-    const result=await fetch(url,{method:'PUT',cache:'no-store',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({message:'Pair hiking delivery public key',content,branch:config.branch,...(sha?{sha}:{})})});
+    const {response:result}=await request(url,{method:'PUT',headers:{...headers,'Content-Type':'application/json'},body:JSON.stringify({message:'Pair hiking delivery public key',content,branch:config.branch,...(sha?{sha}:{})})});
     if(!result.ok)throw Error(`GitHub ${result.status}. Pairing needs Contents: Read and write on this repository; protected branches may block it.`);
     return {paired:true};
   }
@@ -93,7 +102,15 @@ globalThis.Trails = (() => {
     const c=await get('settings','github');if(!c?.token)return {message:'Set up GitHub delivery in Settings.',count:0};
     if(!/^[\w.-]+\/[\w.-]+$/.test(c.repo)||!c.branch||c.branch.length>100)throw Error('Invalid repository or branch.');
     const base=`https://api.github.com/repos/${c.repo}/contents/`,headers={Authorization:`Bearer ${c.token}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
-    const request=async(path,options={})=>{const r=await fetch(base+path,{cache:'no-store',...options,headers:{...headers,...options.headers}});if(!r.ok){const e=Error(`GitHub ${r.status}. Check repository access and Contents read/write permission.`);e.status=r.status;throw e;}return r.status===204?null:r.json();};
+    const request=async(path,options={})=>{
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+      try{
+        const r=await fetch(base+path,{cache:'no-store',...options,headers:{...headers,...options.headers},signal:controller.signal});
+        if(!r.ok){const e=Error(`GitHub ${r.status}. Check repository access and Contents read/write permission.`);e.status=r.status;throw e;}
+        return r.status===204?null:await r.json();
+      }catch(e){if(controller.signal.aborted)throw Error('Delivery request timed out. Check the connection and try again.');throw e;}
+      finally{clearTimeout(timer);}
+    };
     let files;try{files=await request('inbox?ref='+encodeURIComponent(c.branch));}catch(e){if(e.status===404)return {message:'No inbox yet, or repository not accessible. Check Settings.',count:0};throw e;}
     if(!Array.isArray(files))throw Error('GitHub inbox must be a directory.');
     let count=0,removed=0;const errors=[];
