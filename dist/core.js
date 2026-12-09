@@ -73,7 +73,7 @@ globalThis.Trails = (() => {
     if(p.type!=='hiking-trails-backup'||![1,2].includes(p.version)||!Array.isArray(p.trails)||p.trails.length>50000||!Array.isArray(p.receipts)||!p.keys?.privateKey)throw Error('Invalid backup contents.');
     const records=p.trails.map(validate);
     await crypto.subtle.importKey('jwk',p.keys.privateKey,{name:'RSA-OAEP',hash:'SHA-256'},false,['decrypt']);
-    const d=await db();await new Promise((res,rej)=>{const t=d.transaction(['trails','settings','receipts'],'readwrite');for(const x of records)t.objectStore('trails').put(x);t.objectStore('settings').put({...p.keys,id:'keys'});for(const x of p.receipts)if(typeof x.id==='string')t.objectStore('receipts').put({id:x.id,at:x.at});t.oncomplete=res;t.onabort=()=>rej(t.error);t.onerror=()=>{};});return records.length;
+    const d=await db();await new Promise((res,rej)=>{const t=d.transaction(['trails','settings','receipts'],'readwrite');for(const x of records)t.objectStore('trails').put(x);t.objectStore('settings').put({...p.keys,id:'keys'});for(const x of p.receipts)if(typeof x.id==='string')t.objectStore('receipts').put({id:x.id,at:x.at});t.oncomplete=res;t.onabort=()=>rej(t.error||Error('Backup restore did not complete.'));t.onerror=()=>{};});return records.length;
   }
   let syncing;
   async function pairInbox(config,replace=false){
@@ -93,7 +93,15 @@ globalThis.Trails = (() => {
     const c=await get('settings','github');if(!c?.token)return {message:'Set up GitHub delivery in Settings.',count:0};
     if(!/^[\w.-]+\/[\w.-]+$/.test(c.repo)||!c.branch||c.branch.length>100)throw Error('Invalid repository or branch.');
     const base=`https://api.github.com/repos/${c.repo}/contents/`,headers={Authorization:`Bearer ${c.token}`,Accept:'application/vnd.github+json','X-GitHub-Api-Version':'2022-11-28'};
-    const request=async(path,options={})=>{const r=await fetch(base+path,{cache:'no-store',...options,headers:{...headers,...options.headers}});if(!r.ok){const e=Error(`GitHub ${r.status}. Check repository access and Contents read/write permission.`);e.status=r.status;throw e;}return r.status===204?null:r.json();};
+    const request=async(path,options={})=>{
+      const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),30000);
+      try{
+        const r=await fetch(base+path,{cache:'no-store',...options,headers:{...headers,...options.headers},signal:controller.signal});
+        if(!r.ok){const e=Error(`GitHub ${r.status}. Check repository access and Contents read/write permission.`);e.status=r.status;throw e;}
+        return r.status===204?null:await r.json();
+      }catch(e){if(controller.signal.aborted)throw Error('Delivery request timed out. Check the connection and try again.');throw e;}
+      finally{clearTimeout(timer);}
+    };
     let files;try{files=await request('inbox?ref='+encodeURIComponent(c.branch));}catch(e){if(e.status===404)return {message:'No inbox yet, or repository not accessible. Check Settings.',count:0};throw e;}
     if(!Array.isArray(files))throw Error('GitHub inbox must be a directory.');
     let count=0,removed=0;const errors=[];

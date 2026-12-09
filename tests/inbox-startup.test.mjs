@@ -8,13 +8,15 @@ const root=resolve('dist');
 const server=createServer(async(req,res)=>{try{const path=new URL(req.url,'http://localhost').pathname;if(path==='/fixture.html'){res.setHeader('Content-Type','text/html');res.end('<!doctype html><script src="/core.js"></script>');return;}const file=resolve(root,'.'+(path==='/'?'/index.html':path));if(!file.startsWith(root+'/'))throw Error();res.setHeader('Content-Type',({'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png','.svg':'image/svg+xml','.webmanifest':'application/manifest+json'})[extname(file)]||'application/octet-stream');res.end(await readFile(file));}catch{res.writeHead(404);res.end();}});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));const base=`http://127.0.0.1:${server.address().port}`;
 const browser=await chromium.launch({headless:true,...(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{}),args:['--no-sandbox']});
-async function poll(page,predicate,timeout=2500){const end=Date.now()+timeout;do{const result=await page.evaluate(predicate);if(result)return result;await new Promise(r=>setTimeout(r,20));}while(Date.now()<end);throw Error('Bounded awaited polling timed out');}
-async function fresh({failSave=false,holdEnvelope=false,workerFailure=false,waitingUpdate=false}={}){
+async function poll(page,predicate,timeout=6000){const end=Date.now()+timeout;do{const result=await page.evaluate(predicate);if(result)return result;await new Promise(r=>setTimeout(r,20));}while(Date.now()<end);throw Error('Bounded awaited polling timed out');}
+async function fresh({failSave=false,holdEnvelope=false,workerFailure=false,waitingUpdate=false,hangPhase=false}={}){
  const context=await browser.newContext({viewport:{width:390,height:844}});await context.route('https://**/*',r=>r.abort());
- await context.addInitScript(({failSave,workerFailure,waitingUpdate})=>{
+ await context.addInitScript(({failSave,workerFailure,waitingUpdate,hangPhase})=>{
+  window.hangInbox=hangPhase;window.stalledRequests=[];const timer=window.setTimeout.bind(window);window.setTimeout=(fn,ms,...args)=>timer(fn,ms===30000&&window.hangInbox?500:ms,...args);const fetch=window.fetch.bind(window);
+  window.fetch=async(url,options)=>{const inbox=String(url).includes('api.github.com/repos/synthetic/fixture/contents/');const phase=window.hangInbox;const stalled=()=>{window.stalledRequests.push(phase);return new Promise((resolve,reject)=>{const fail=()=>reject(new DOMException('Synthetic stalled request','AbortError'));if(options?.signal?.aborted)fail();else options?.signal?.addEventListener('abort',fail,{once:true});});};if(inbox&&(phase==='list'||phase==='file'&&String(url).includes('/inbox/')&&options?.method!=='DELETE'||phase==='delete'&&options?.method==='DELETE'))return stalled();const response=await fetch(url,options);if(inbox&&phase==='body'&&String(url).includes('/inbox?'))response.json=stalled;return response;};
   const transaction=IDBDatabase.prototype.transaction;let fail=failSave;IDBDatabase.prototype.transaction=function(stores,...args){if(fail&&Array.isArray(stores)){fail=false;throw Error('Synthetic atomic save failure');}return transaction.call(this,stores,...args);};
   window.updateMessages=[];const sw=new EventTarget();sw.controller=null;sw.ready=new Promise(()=>{});sw.register=()=>workerFailure?Promise.reject(Error('Synthetic unavailable worker')):new Promise(resolve=>window.releaseWorker=()=>resolve({active:null,waiting:waitingUpdate?{postMessage:message=>window.updateMessages.push(message.type)}:null,installing:null,addEventListener(){},update:async()=>{}}));Object.defineProperty(navigator,'serviceWorker',{value:sw});
- },{failSave,workerFailure,waitingUpdate});
+ },{failSave,workerFailure,waitingUpdate,hangPhase});
  const page=await context.newPage();await page.goto(base+'/fixture.html');
  const envelope=await page.evaluate(async()=>{
   await Trails.write('settings',[{id:'github',repo:'synthetic/fixture',branch:'main',token:'synthetic-inbox-only'}]);const pub=await crypto.subtle.importKey('jwk',(await Trails.keys()).publicKey,{name:'RSA-OAEP',hash:'SHA-256'},false,['encrypt']),aes=await crypto.subtle.generateKey({name:'AES-GCM',length:256},true,['encrypt']),iv=crypto.getRandomValues(new Uint8Array(12));
@@ -61,6 +63,15 @@ try{
   const f=await fresh({holdEnvelope:true,waitingUpdate:true});try{
    await f.page.goto(base+'/');await poll(f.page,()=>document.querySelector('#status').textContent.includes('Checking encrypted deliveries'));await f.page.evaluate(()=>window.releaseWorker());await poll(f.page,()=>document.querySelector('#updateStatus').textContent.includes('Update ready'));assert.deepEqual(await f.page.evaluate(()=>window.updateMessages),[]);
    f.releaseEnvelope();await poll(f.page,()=>window.updateMessages.length===1);assert.deepEqual(await f.page.evaluate(()=>window.updateMessages),['ACTIVATE_UPDATE']);assert.ok(await f.page.evaluate(()=>Trails.get('trails','inbox-fixture')));assert.deepEqual(f.state().cleanupChecks,[{receipt:true,trail:true}]);
+  }finally{await f.context.close();}
+ });
+ for(const phase of ['list','file','body','delete'])await test('bounded inbox '+phase+' timeout permits retry and preserves receipt rules',async()=>{
+  const f=await fresh({hangPhase:phase});try{
+   await f.page.goto(base+'/');await poll(f.page,()=>document.querySelector('#status').textContent.includes('timed out'));assert.equal(await f.page.locator('#syncBtn').isEnabled(),true);assert.equal(await f.page.evaluate(()=>window.stalledRequests.includes(window.hangInbox)),true);
+   const receipt=await f.page.evaluate(()=>Trails.get('receipts','synthetic/fixture/inbox/batch.json@synthetic-sha'));assert.equal(!!receipt,phase==='delete');assert.equal(f.state().deletes,0);
+   if(phase==='delete')await f.page.evaluate(()=>Trails.remove('trails','inbox-fixture'));
+   await f.page.evaluate(()=>window.hangInbox=false);f.permitDelete();await f.page.locator('#syncBtn').click();await poll(f.page,()=>document.querySelector('#status').textContent.includes('1 deliveries cleared'));
+   assert.equal(f.state().deletes,1);assert.equal(f.state().reads,1);assert.ok(await f.page.evaluate(()=>Trails.get('receipts','synthetic/fixture/inbox/batch.json@synthetic-sha')));assert.equal(!!await f.page.evaluate(()=>Trails.get('trails','inbox-fixture')),phase!=='delete');
   }finally{await f.context.close();}
  });
 }finally{await browser.close();await new Promise(r=>server.close(r));}
